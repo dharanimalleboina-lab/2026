@@ -103,7 +103,7 @@
     const firstChapter = document.getElementById("triptych");
     if (firstChapter) {
       window.setTimeout(() => {
-        firstChapter.scrollIntoView({ behavior: "smooth", block: "start" });
+        firstChapter.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
       }, 80);
     }
   }
@@ -210,10 +210,111 @@
     });
   }
 
+  /* Fullscreen photo viewer: click/tap any photo to open it. */
+  const lightbox = document.createElement("div");
+  lightbox.className = "photo-lightbox";
+  lightbox.setAttribute("role", "dialog");
+  lightbox.setAttribute("aria-modal", "true");
+  lightbox.setAttribute("aria-label", "Fullscreen photo viewer");
+  lightbox.setAttribute("aria-hidden", "true");
+  lightbox.innerHTML = `
+    <button class="lightbox-close" type="button" aria-label="Close image">×</button>
+    <button class="lightbox-arrow lightbox-prev" type="button" aria-label="Previous image">‹</button>
+    <figure class="lightbox-stage">
+      <img class="lightbox-image" alt="" draggable="false">
+      <figcaption class="lightbox-caption"></figcaption>
+    </figure>
+    <button class="lightbox-arrow lightbox-next" type="button" aria-label="Next image">›</button>
+    <div class="lightbox-counter" aria-live="polite"></div>
+  `;
+  body.append(lightbox);
+
+  const lightboxImage = lightbox.querySelector(".lightbox-image");
+  const lightboxCaption = lightbox.querySelector(".lightbox-caption");
+  const lightboxCounter = lightbox.querySelector(".lightbox-counter");
+  const closeLightboxButton = lightbox.querySelector(".lightbox-close");
+  const previousButton = lightbox.querySelector(".lightbox-prev");
+  const nextButton = lightbox.querySelector(".lightbox-next");
+  let activePhotoIndex = -1;
+  let photoElements = [];
+  let lastFocusedElement = null;
+  let touchStartX = 0;
+
+  function collectPhotos(scope) {
+    photoElements = Array.from(scope.querySelectorAll("img"))
+      .filter((img) => img.getAttribute("src") && !img.classList.contains("lightbox-image"));
+  }
+
+  function showPhoto(index) {
+    if (!photoElements.length) return;
+    activePhotoIndex = (index + photoElements.length) % photoElements.length;
+    const source = photoElements[activePhotoIndex];
+    lightboxImage.src = source.currentSrc || source.src;
+    lightboxImage.alt = source.alt || "Friendship memory";
+    const caption = source.closest("figure")?.querySelector("figcaption, span")?.textContent?.trim();
+    lightboxCaption.textContent = caption || source.alt || "";
+    lightboxCounter.textContent = `${activePhotoIndex + 1} / ${photoElements.length}`;
+    previousButton.hidden = photoElements.length < 2;
+    nextButton.hidden = photoElements.length < 2;
+  }
+
+  function openLightbox(image) {
+    collectPhotos(image.closest(".screen"));
+    const index = photoElements.indexOf(image);
+    if (index < 0) return;
+    lastFocusedElement = image;
+    showPhoto(index);
+    lightbox.classList.add("is-open");
+    lightbox.setAttribute("aria-hidden", "false");
+    body.classList.add("lightbox-open");
+    closeLightboxButton.focus({ preventScroll: true });
+  }
+
+  function closeLightbox() {
+    if (!lightbox.classList.contains("is-open")) return;
+    lightbox.classList.remove("is-open");
+    lightbox.setAttribute("aria-hidden", "true");
+    body.classList.remove("lightbox-open");
+    if (lastFocusedElement?.isConnected) lastFocusedElement.focus?.({ preventScroll: true });
+  }
+
+  document.addEventListener("click", (event) => {
+    const image = event.target.closest?.("main img");
+    if (image && !lightbox.contains(image)) openLightbox(image);
+  });
+  closeLightboxButton.addEventListener("click", closeLightbox);
+  previousButton.addEventListener("click", () => showPhoto(activePhotoIndex - 1));
+  nextButton.addEventListener("click", () => showPhoto(activePhotoIndex + 1));
+  lightbox.addEventListener("click", (event) => {
+    if (event.target === lightbox || event.target.classList.contains("lightbox-stage")) closeLightbox();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!lightbox.classList.contains("is-open")) return;
+    if (event.key === "Escape") closeLightbox();
+    if (event.key === "ArrowLeft") showPhoto(activePhotoIndex - 1);
+    if (event.key === "ArrowRight") showPhoto(activePhotoIndex + 1);
+    if (event.key === "Tab") {
+      const controls = [closeLightboxButton, previousButton, nextButton].filter((el) => !el.hidden);
+      if (event.shiftKey && document.activeElement === controls[0]) {
+        event.preventDefault(); controls[controls.length - 1].focus();
+      } else if (!event.shiftKey && document.activeElement === controls[controls.length - 1]) {
+        event.preventDefault(); controls[0].focus();
+      }
+    }
+  });
+  lightbox.addEventListener("touchstart", (event) => {
+    touchStartX = event.changedTouches[0]?.clientX || 0;
+  }, { passive: true });
+  lightbox.addEventListener("touchend", (event) => {
+    const endX = event.changedTouches[0]?.clientX || 0;
+    const distance = endX - touchStartX;
+    if (Math.abs(distance) > 45) showPhoto(activePhotoIndex + (distance < 0 ? 1 : -1));
+  }, { passive: true });
+
   /* Preserve the original gentle missing-photo placeholder behavior. */
   document.addEventListener("error", (event) => {
     const image = event.target;
-    if (!(image instanceof HTMLImageElement)) return;
+    if (!(image instanceof HTMLImageElement) || image === lightboxImage) return;
 
     image.style.opacity = "0";
     image.style.background = "linear-gradient(135deg,#eadbc9,#f4e8dc)";
@@ -230,4 +331,37 @@
   if (welcome && !body.classList.contains("archive-open")) {
     welcome.classList.add("active");
   }
+
+  /* Keyboard access to every photo. */
+  document.querySelectorAll("main img").forEach((img) => { img.tabIndex = 0; img.setAttribute("role", "button"); });
+  document.addEventListener("keydown", (event) => {
+    if ((event.key === "Enter" || event.key === " ") && event.target.matches?.("main img")) {
+      event.preventDefault();
+      openLightbox(event.target);
+    }
+  });
+
+  /* Chapter navigation and back-to-top. */
+  const chapters = [["triptych", "Us"], ["story", "Notes"], ["memories-intro", "Memories"], ["turnback", "Rewind"], ["one-more-year", "2027"], ["final-note", "Wish"]];
+  const nav = document.createElement("nav");
+  nav.className = "chapter-nav";
+  nav.setAttribute("aria-label", "Chapters");
+  nav.innerHTML = chapters.map(([id, label]) => `<a href="#${id}">${label}</a>`).join("");
+  document.querySelector(".scroll-progress")?.after(nav);
+  const toTop = document.createElement("a");
+  toTop.className = "to-top";
+  toTop.href = "#triptych";
+  toTop.textContent = "\u2191";
+  toTop.setAttribute("aria-label", "Back to the beginning");
+  body.append(toTop);
+  function markChapter() {
+    let current = chapters[0][0];
+    chapters.forEach(([id]) => {
+      if (document.getElementById(id)?.getBoundingClientRect().top < window.innerHeight * 0.4) current = id;
+    });
+    nav.querySelectorAll("a").forEach((a) => a.setAttribute("aria-current", a.hash === `#${current}` ? "location" : "false"));
+    toTop.classList.toggle("is-shown", window.scrollY > window.innerHeight);
+  }
+  window.addEventListener("scroll", markChapter, { passive: true });
+  markChapter();
 })();
